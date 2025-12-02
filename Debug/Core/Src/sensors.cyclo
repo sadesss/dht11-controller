@@ -1,0 +1,2 @@
+../Core/Src/sensors.c:12:6:Sensors_Init	4
+../Core/Src/sensors.c:40:6:Sensors_ReadAll	6

@@ -1,0 +1,7 @@
+../Core/Src/bmp280.c:6:13:bmp280_read_regs	40	static
+../Core/Src/bmp280.c:17:13:bmp280_write_reg	32	static
+../Core/Src/bmp280.c:29:13:bmp280_read_calibration	40	static
+../Core/Src/bmp280.c:55:6:BMP280_Init	32	static
+../Core/Src/bmp280.c:102:16:bmp280_compensate_T_int32	32	static
+../Core/Src/bmp280.c:115:17:bmp280_compensate_P_int64	328	static
+../Core/Src/bmp280.c:140:6:BMP280_ReadTemperaturePressure	56	static

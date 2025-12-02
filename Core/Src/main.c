@@ -22,8 +22,9 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "lcd.h"
-#include "string.h"
-#include "dht11.h"
+#include "sensors.h"
+#include "display.h"
+#include <string.h>
 #include <stdio.h>
 /* USER CODE END Includes */
 
@@ -44,8 +45,18 @@
 
 /* Private variables ---------------------------------------------------------*/
 I2C_HandleTypeDef hi2c1;
+I2C_HandleTypeDef hi2c2;
+
+UART_HandleTypeDef huart1;
 
 /* USER CODE BEGIN PV */
+LCD1602 scr;
+SensorData sensorData;
+
+ScreenState screen = SCREEN_DHT;
+uint32_t lastMeasure = 0;
+uint32_t lastScreen  = 0;
+uint32_t lastUartSend  = 0;
 
 /* USER CODE END PV */
 
@@ -53,6 +64,8 @@ I2C_HandleTypeDef hi2c1;
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_I2C1_Init(void);
+static void MX_I2C2_Init(void);
+static void MX_USART1_UART_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -70,21 +83,7 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
-	LCD1602 scr;
-	scr.hi2c = &hi2c1;
-	scr.DevAddress = (PCF8574_address << 1);
-	char msg[40];  // Буфер для вывода на экран
 
-	// Структура для датчика, например, для комнаты
-	DHT_sensor livingRoom = {
-	    .DHT_Port = GPIOA,           // Указываем порт (например, GPIOB)
-	    .DHT_Pin = GPIO_PIN_9,       // Указываем пин (например, GPIO_PIN_5)
-	    .type = DHT11,               // Указываем тип датчика (DHT11)
-	    .pullUp = GPIO_PULLUP,       // Подтяжка пина
-	    .lastPollingTime = 0,        // Время последнего опроса
-	    .lastHum = -128.0f,          // Инициализируем последние данные влажности
-	    .lastTemp = -128.0f          // Инициализируем последние данные температуры
-	};
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/
@@ -106,16 +105,20 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_I2C1_Init();
+  MX_I2C2_Init();
+  MX_USART1_UART_Init();
   /* USER CODE BEGIN 2 */
-  initLCD(&scr);  // Инициализация дисплея
-  moveXY(&scr, 0, 0);
-  writeStringLCD(&scr, "LCD works");
-  moveXY(&scr, 0, 1);
-  writeStringLCD(&scr, "    ");
 
-  //DHT11_Init(GPIOA, GPIO_PIN_9); // инициализация датчика на PA9
-  DHT_data sensorData;
-  char buffer[17];
+  // Настройка LCD (через PCF8574 на I2C1)
+  scr.hi2c      = &hi2c1;
+  scr.DevAddress = (PCF8574_address << 1);
+
+  Display_Init(&scr);
+  Display_ShowWelcome();
+  HAL_Delay(1500);
+
+  // Инициализация датчиков: DHT11 (PA1) + BMP280 (I2C2 PB10/PB11)
+  Sensors_Init(&hi2c2);
 
   /* USER CODE END 2 */
 
@@ -126,50 +129,40 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-	  HAL_Init();  // Инициализация HAL библиотеки
+    uint32_t now = HAL_GetTick();
 
-	      // Инициализация датчика (при необходимости)
-	     // DHT11_Init();  // Если необходимо, можете вызвать функцию инициализации
+    // Чтение датчиков каждые 2 секунды
+    if (now - lastMeasure > 2000) {
+        Sensors_ReadAll(&sensorData);
+        lastMeasure = now;
+    }
 
-	      while (1)
-	      {
-	          moveXY(&scr, 0, 0);
-	          writeStringLCD(&scr, "Reading DHT11...");
-	          moveXY(&scr, 0, 1);
-	          writeStringLCD(&scr, "            ");
-	          HAL_Delay(1000);  // 1 секунда ожидания перед следующим циклом
+    // Переключение экрана каждые 3 секунды
+    if (now - lastScreen > 3000) {
+        Display_ShowData(&sensorData, screen);
+        screen = (screen + 1) % SCREEN_MAX;
+        lastScreen = now;
+    }
 
-	          // Получаем данные с датчика
-	          DHT_data d = DHT_getData(&livingRoom);
+    // Отправка данных в ESP32 по UART1 каждые 5 секунд
+        if (now - lastUartSend > 5000) {
+            char buf[128];
+            // чтобы не упираться в printf с float, шлём целые значения
+            int t_dht  = (int)sensorData.temp_dht;
+            int h_dht  = (int)sensorData.hum_dht;
+            int t_bmp  = (int)sensorData.temp_bme;
+            int p_bmp  = (int)sensorData.press_bme;
 
-	          // Проверяем, были ли получены корректные данные (температура и влажность не равны -128.0f)
-	          if (d.hum != -128.0f && d.temp != -128.0f) {
-	        	  int tempInt = (int)d.temp;
-	        	              int humInt = (int)d.hum;
+            // Формат строки \
+            // Пример: DHT_T=23;DHT_H=40;BMP_T=24;BMP_P=1013;
+            int len = sprintf(buf,
+                              "DHT_T=%d;DHT_H=%d;BMP_T=%d;BMP_P=%d;\r\n",
+                              t_dht, h_dht, t_bmp, p_bmp);
 
-	        	              // Преобразуем целые числа в строки
-	        	              itoa(tempInt, msg, 10); // Преобразуем температуру в строку
-	        	              moveXY(&scr, 0, 0);
-	        	              writeStringLCD(&scr, "Temp: ");
-	        	              writeStringLCD(&scr, msg);
-	        	              writeStringLCD(&scr, " C      +");
-
-	        	              itoa(humInt, msg, 10); // Преобразуем влажность в строку
-	        	              moveXY(&scr, 0, 1);
-	        	              writeStringLCD(&scr, "Hum: ");
-	        	              writeStringLCD(&scr, msg);
-	        	              writeStringLCD(&scr, " %");
-	          } else {
-	              // Если чтение не удалось, выводим сообщение об ошибке
-	              moveXY(&scr, 0, 0);
-	              writeStringLCD(&scr, "Read error DHT11");
-	              moveXY(&scr, 0, 1);
-	              writeStringLCD(&scr, "Try again...");
-	          }
-
-	          HAL_Delay(3000);  // Задержка 3 секунды перед следующим циклом
-	      }
-	  }
+            HAL_UART_Transmit(&huart1, (uint8_t*)buf, len, 100);
+            lastUartSend = now;
+        }
+  }
   /* USER CODE END 3 */
 }
 
@@ -244,6 +237,73 @@ static void MX_I2C1_Init(void)
 }
 
 /**
+  * @brief I2C2 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_I2C2_Init(void)
+{
+
+  /* USER CODE BEGIN I2C2_Init 0 */
+
+  /* USER CODE END I2C2_Init 0 */
+
+  /* USER CODE BEGIN I2C2_Init 1 */
+
+  /* USER CODE END I2C2_Init 1 */
+  hi2c2.Instance = I2C2;
+  hi2c2.Init.ClockSpeed = 100000;
+  hi2c2.Init.DutyCycle = I2C_DUTYCYCLE_2;
+  hi2c2.Init.OwnAddress1 = 0;
+  hi2c2.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
+  hi2c2.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
+  hi2c2.Init.OwnAddress2 = 0;
+  hi2c2.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
+  hi2c2.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
+  if (HAL_I2C_Init(&hi2c2) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN I2C2_Init 2 */
+
+  /* USER CODE END I2C2_Init 2 */
+
+}
+
+/**
+  * @brief USART1 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_USART1_UART_Init(void)
+{
+
+  /* USER CODE BEGIN USART1_Init 0 */
+
+  /* USER CODE END USART1_Init 0 */
+
+  /* USER CODE BEGIN USART1_Init 1 */
+
+  /* USER CODE END USART1_Init 1 */
+  huart1.Instance = USART1;
+  huart1.Init.BaudRate = 115200;
+  huart1.Init.WordLength = UART_WORDLENGTH_8B;
+  huart1.Init.StopBits = UART_STOPBITS_1;
+  huart1.Init.Parity = UART_PARITY_NONE;
+  huart1.Init.Mode = UART_MODE_TX_RX;
+  huart1.Init.HwFlowCtl = UART_HWCONTROL_NONE;
+  huart1.Init.OverSampling = UART_OVERSAMPLING_16;
+  if (HAL_UART_Init(&huart1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN USART1_Init 2 */
+
+  /* USER CODE END USART1_Init 2 */
+
+}
+
+/**
   * @brief GPIO Initialization Function
   * @param None
   * @retval None
@@ -260,10 +320,10 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1|GPIO_PIN_9, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1, GPIO_PIN_RESET);
 
-  /*Configure GPIO pins : PA1 PA9 */
-  GPIO_InitStruct.Pin = GPIO_PIN_1|GPIO_PIN_9;
+  /*Configure GPIO pin : PA1 */
+  GPIO_InitStruct.Pin = GPIO_PIN_1;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
